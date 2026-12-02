@@ -71,7 +71,21 @@ services:
 
   beat:
     <<: *aegis_service
-    entrypoint: ["celery", "-A", "aegis.tasks", "beat", "-l", "info"]
+    # --schedule is not optional here: beat writes this file to the working
+    # directory by default, and /app is root-owned while the container runs
+    # as an unprivileged user. /var/lib/aegis is created writable in the
+    # image, and the volume keeps the schedule across restarts so beat does
+    # not re-fire everything each time it comes up.
+    entrypoint:
+      - celery
+      - -A
+      - aegis.tasks
+      - beat
+      - -l
+      - info
+      - --schedule
+      - /var/lib/aegis/celerybeat-schedule
+    volumes: ["beatstate:/var/lib/aegis"]
     depends_on:
       worker: {condition: service_started}
 
@@ -113,3 +127,4 @@ services:
 
 volumes:
   pgdata:
+  beatstate:

@@ -62,7 +62,7 @@ with `createdb -U postgres aegis`. Everything after that is identical.
 What you need: **Docker Desktop for Windows** with the WSL 2 backend, and
 nothing else. No Python, no PostgreSQL, no Redis on your machine.
 
-### 1.1 Bring the stack up
+### 1.1 Get the code
 
 ```powershell
 git clone https://github.com/DrissOubaha22/CL.git
@@ -72,41 +72,93 @@ git clone https://github.com/DrissOubaha22/CL.git
 cd CL
 ```
 
+### 1.2 Write the .env first — before the first `up`
+
+Do this before starting anything. The API refuses to boot without an SSO
+issuer (spec §11) and exits immediately; start the stack without a `.env`
+and its container dies while everything else comes up.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Then open it and set the issuer. A placeholder is fine to get the server up
+and `/health` and `/docs` reachable; tenant endpoints will reject tokens it
+cannot verify against that issuer, which is the point.
+
+```powershell
+notepad .env
+```
+
+```
+AEGIS_OIDC_ISSUER=https://idp.example.com
+AEGIS_OIDC_AUDIENCE=aegis-api
+```
+
+Compose uses a `.env` in two unrelated ways: for **interpolation** of
+`${VAR}` inside `docker-compose.yml`, and as an **`env_file`** handed to the
+container. The second only happens if the compose file says so — this one
+does, for every application service, so adding a setting to `.env` does not
+mean editing compose.
+
+One thing to know: **the database and broker URLs in `.env` are ignored,
+deliberately.** `.env.example` points at `localhost:5432`, which is right
+for Route 2 and wrong inside a container, where the server is reachable as
+`postgres`. Compose gives `environment:` precedence over `env_file:`, and
+compose sets those three URLs under `environment:` — so a `.env` written for
+a host-side run cannot break the containers.
+
+### 1.3 Build and start
+
 ```powershell
 docker compose up --build
 ```
 
-The first build takes a few minutes. When it settles you have PostgreSQL,
-Redis, the migrations applied, a Celery worker, the scheduler, and the API on
-<http://localhost:8000/docs>.
+The first build takes a few minutes. Expect these, in any order, each
+prefixed with its service name:
 
-Leave that window running and open a second PowerShell in the same
-directory for the commands below.
+```
+postgres-1  | database system is ready to accept connections
+redis-1     | Ready to accept connections tcp
+migrate-1   | Running upgrade  -> ...
+migrate-1 exited with code 0
+worker-1    | celery@... ready.
+beat-1      | beat: Starting...
+api-1       | Uvicorn running on http://0.0.0.0:8000
+```
 
-### 1.2 Check it is alive
+**`migrate-1 exited with code 0` is success, not a crash.** That service is
+a one-shot: it applies the global migrations and stops. `code 0` means it
+finished cleanly. A non-zero code there is the one that matters.
+
+Leave the window running — it is your log console. Open a second PowerShell
+in the same directory for everything below.
+
+### 1.4 Check it is alive
 
 ```powershell
 curl http://localhost:8000/health
 ```
 
-`/health` needs no token. Every tenant endpoint does — see 1.5.
+`/health` needs no token and says nothing else. Every tenant endpoint needs
+one.
 
-### 1.3 Run CLI commands — use the `cli` service
+### 1.5 Run CLI commands — use the `cli` service
 
 ```powershell
 docker compose run --rm cli tenant create acme --name "Acme Corp"
 ```
 
-**It must be `cli`, not `api`.** `docker compose run SERVICE ...` replaces the
-*command*, not the *entrypoint*, and `api` sets its entrypoint to
-`aegis serve ...` — so anything you type there is appended to the server's
-arguments instead of replacing them. The `cli` service exists precisely to
-avoid that: it keeps the image's own `ENTRYPOINT ["aegis"]`, so what you type
-after the service name is the subcommand. It is behind a `cli` profile, so
-`docker compose up` does not start it, and it depends on the migrations, so
-the command above works from a cold start with nothing else running.
+**It must be `cli`, not `api`.** `docker compose run SERVICE ...` replaces
+the *command*, not the *entrypoint*, and `api` sets its entrypoint to
+`aegis serve ...` — so anything typed there is appended to the server's
+arguments rather than replacing them. The `cli` service exists for this: it
+keeps the image's own `ENTRYPOINT ["aegis"]`, so what follows the service
+name is the subcommand. It sits behind a `cli` profile, so `docker compose
+up` does not start it, and it depends on the migrations, so the command
+above works from a cold start.
 
-### 1.4 Try the pipeline end to end
+### 1.6 Run the pipeline end to end
 
 Create an inventory file in the project directory:
 
@@ -133,8 +185,6 @@ Pull the intel feeds. This needs outbound HTTPS to `cisa.gov`,
 docker compose run --rm cli intel sync --source cisa_kev
 ```
 
-Then match, assess and draft:
-
 ```powershell
 docker compose run --rm cli match run --slug acme
 ```
@@ -151,44 +201,21 @@ docker compose run --rm cli bulletin generate --slug acme
 docker compose run --rm cli bulletin list acme
 ```
 
-### 1.5 Settings, and why `.env` alone is not enough
+### 1.7 What to expect on a first run
 
-Compose uses a `.env` file in two unrelated ways, and confusing them is easy:
+`AEGIS_LLM_ENABLED` and `AEGIS_VERIFICATION_ENABLED` default to `false` in
+`docker-compose.yml`, which is *not* the application's own default. The
+first would call a model and bill an account; the second sends real network
+probes to whatever hostnames the inventory names.
 
-* for **interpolation** — `${VAR}` inside `docker-compose.yml`;
-* as an **`env_file`** — variables handed to the container.
-
-The second only happens if the compose file says so. This one does, for every
-application service, so a `.env` beside `docker-compose.yml` reaches the
-containers and you can add a setting without editing compose:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Two things to know about it:
-
-**The database and broker URLs in `.env` are ignored, deliberately.**
-`.env.example` points at `localhost:5432`, which is right for Route 2 and
-wrong inside a container, where the server is reachable as `postgres`.
-Compose gives `environment:` precedence over `env_file:`, and the compose
-file sets those three URLs under `environment:` — so a `.env` written for a
-host-side run cannot break the containers.
-
-**The model and the probes are off in this stack.** `AEGIS_LLM_ENABLED` and
-`AEGIS_VERIFICATION_ENABLED` default to `false` in `docker-compose.yml`,
-which is *not* the application's own default. The first would call a model
-and bill an account; the second sends real network probes to whatever
-hostnames your inventory names.
-
-Both steps in 1.4 still work with them off, and degrade rather than fail:
+Both steps above still work with them off, and degrade rather than fail:
 
 * `case assess` probes nothing, so every match keeps the `unverified` flag
-  that matching gave it. Only a successful check clears it, and while it is
-  there the tier is capped at Medium (spec §5.3) and routing adds
-  `exposure_unverified` as a review reason — so on a first run expect
-  modest tiers and bulletins queued for review rather than auto-issued.
-  That is the designed behaviour, not a failure;
+  matching gave it. Only a successful check clears it, and while it is there
+  the tier is capped at Medium (spec §5.3) and routing adds
+  `exposure_unverified` as a review reason — so expect modest tiers and
+  bulletins queued for review rather than auto-issued. Designed behaviour,
+  not a failure.
 * `bulletin generate` writes the same facts in deterministic prose instead
   of asking a model, and marks the draft as not model-written.
 
@@ -199,24 +226,20 @@ AEGIS_LLM_ENABLED=true
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-**The API needs an SSO issuer.** It refuses to start without one and says so
-plainly. For a first run a placeholder is enough to get the server up and
-`/health` and `/docs` reachable; tenant endpoints will reject tokens it
-cannot verify against that issuer.
-
-```
-AEGIS_OIDC_ISSUER=https://idp.example.com
-AEGIS_OIDC_AUDIENCE=aegis-api
-```
-
-After editing `.env`, recreate the services so they pick it up — a running
-container keeps the environment it started with:
+A running container keeps the environment it started with, so recreate the
+services after editing `.env`:
 
 ```powershell
 docker compose up -d --force-recreate
 ```
 
-### 1.6 Useful while it is running
+### 1.8 Useful while it is running
+
+```powershell
+docker compose ps
+```
+
+That is the quickest way to see which services are up and which exited.
 
 ```powershell
 docker compose logs -f api
@@ -491,3 +514,15 @@ against the commands this guide gives:
 6. **`aegis inventory import` had no way to see your file.** It takes a
    path, and a host path means nothing in a container. The project directory
    is now mounted read-only at `/data` in the `cli` service.
+
+And one found only by running the stack, which no amount of reading the
+compose file would have caught:
+
+7. **`celery beat` could not start at all.** It persists its schedule to a
+   file, by default in the working directory, and `/app` is root-owned while
+   the container runs as uid 10001 — so beat died on
+   `[Errno 13] Permission denied: 'celerybeat-schedule'` every time, in any
+   deployment of this image, not just locally. The image now creates
+   `/var/lib/aegis` owned by that user, beat is pointed at it with
+   `--schedule`, and a named volume keeps the schedule across restarts so it
+   does not re-fire everything on each boot.
