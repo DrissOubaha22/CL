@@ -18,6 +18,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, text
 
+from aegis.config import Settings, get_settings
 from aegis.db.base import TENANT_SCHEMA_TOKEN, get_engine
 from aegis.db.models.control import Tenant
 
@@ -33,14 +34,67 @@ __all__ = [
     "TenantMigrationState",
     "head_revision",
     "tenant_alembic_config",
+    "tenant_migration_root",
     "tenant_revision",
     "upgrade_all_tenants",
     "upgrade_tenant",
 ]
 
-#: Repository root, located from this file so the CLI works from any cwd.
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
-TENANT_ALEMBIC_INI = _PROJECT_ROOT / "alembic_tenant.ini"
+#: The source tree's root, when the package is installed editable or run
+#: from a checkout.  Wrong for a wheel installed into site-packages, which
+#: is why it is only one of the candidates below.
+_SOURCE_ROOT = Path(__file__).resolve().parents[3]
+
+#: Files the per-tenant migrations need, relative to whichever root holds
+#: them.
+_TENANT_INI_NAME = "alembic_tenant.ini"
+_TENANT_SCRIPTS_NAME = "migrations_tenant"
+
+
+def _holds_migrations(root: Path) -> bool:
+    return (root / _TENANT_INI_NAME).is_file() and (root / _TENANT_SCRIPTS_NAME).is_dir()
+
+
+def tenant_migration_root(settings: Settings | None = None) -> Path:
+    """The directory holding ``alembic_tenant.ini`` and ``migrations_tenant``.
+
+    The package is importable from ``site-packages``, so these files cannot
+    be located relative to this module: a wheel installed into
+    ``site-packages/aegis/`` would point three directories up, at the Python
+    library root.  The container image, for one, installs the package and
+    copies the migrations beside its working directory.
+
+    ``migrations_dir``, when set, is **authoritative**: if it does not hold
+    the files, this raises rather than searching on.  Silently migrating
+    tenants from a different revision history than the operator named is a
+    worse outcome than refusing to run.  With nothing named, the working
+    directory is tried, then the source tree.
+
+    Raises:
+        FileNotFoundError: naming where it looked, because the answer is
+            always "put them there" and the message should say where.
+    """
+    config = settings or get_settings()
+
+    if config.migrations_dir:
+        named = Path(config.migrations_dir)
+        if _holds_migrations(named):
+            return named
+        raise FileNotFoundError(
+            f"AEGIS_MIGRATIONS_DIR points at {named}, which does not hold "
+            f"{_TENANT_INI_NAME} and {_TENANT_SCRIPTS_NAME}/"
+        )
+
+    tried = [Path.cwd(), _SOURCE_ROOT]
+    for root in tried:
+        if _holds_migrations(root):
+            return root
+
+    looked = ", ".join(str(root) for root in tried)
+    raise FileNotFoundError(
+        f"cannot find {_TENANT_INI_NAME} and {_TENANT_SCRIPTS_NAME}/; looked in: "
+        f"{looked}. Run from the project directory, or set AEGIS_MIGRATIONS_DIR."
+    )
 
 
 @dataclass(slots=True)
@@ -59,10 +113,9 @@ class TenantMigrationState:
 
 def tenant_alembic_config(schema: str, dsn: str | None = None) -> Config:
     """An Alembic config pointed at one tenant schema."""
-    if not TENANT_ALEMBIC_INI.exists():  # pragma: no cover - packaging guard
-        raise FileNotFoundError(f"tenant migration config not found at {TENANT_ALEMBIC_INI}")
-    config = Config(str(TENANT_ALEMBIC_INI))
-    config.set_main_option("script_location", str(_PROJECT_ROOT / "migrations_tenant"))
+    root = tenant_migration_root()
+    config = Config(str(root / _TENANT_INI_NAME))
+    config.set_main_option("script_location", str(root / _TENANT_SCRIPTS_NAME))
     if dsn:
         config.set_main_option("sqlalchemy.url", dsn)
     config.attributes["tenant_schema"] = schema

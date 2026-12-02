@@ -55,8 +55,12 @@ services:
     entrypoint: ["aegis", "serve", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *aegis_env
-      # The API will not start without an issuer (spec §11).
-      AEGIS_OIDC_ISSUER: ${AEGIS_OIDC_ISSUER:?set your identity provider}
+      # The API refuses to start without an issuer (spec §11), and says
+      # so clearly. Passed through empty rather than required here: a
+      # `${VAR:?}` is interpolated when the file is *parsed*, so it would
+      # break `docker compose up postgres` for someone who only wants the
+      # database.
+      AEGIS_OIDC_ISSUER: ${AEGIS_OIDC_ISSUER:-}
       AEGIS_OIDC_AUDIENCE: ${AEGIS_OIDC_AUDIENCE:-aegis-api}
     ports: ["8000:8000"]
     depends_on:

@@ -351,6 +351,9 @@ celery -A aegis.tasks worker -Q intel -l info
 celery -A aegis.tasks beat -l info
 ```
 
+Running on Windows, or anywhere without a shell like this one's:
+[`docs/running-locally-windows.md`](docs/running-locally-windows.md).
+
 ## Tests
 
 Unit tests need nothing. Integration tests need a live PostgreSQL, because the

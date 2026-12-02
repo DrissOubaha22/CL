@@ -40,6 +40,9 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
     task_default_queue="intel",
+    # Windows has no fork(), so a worker there runs single-process
+    # unless told otherwise (see Settings.celery_pool).
+    worker_pool=settings.celery_pool,
     # A feed run is long; let it finish rather than be redelivered.
     broker_transport_options={"visibility_timeout": 3600},
     beat_schedule={

@@ -7,6 +7,7 @@ deployment time (spec §11) and are therefore never given defaults here.
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 
 from pydantic import Field, SecretStr
@@ -22,6 +23,10 @@ class Settings(BaseSettings):
     )
 
     environment: str = "development"
+    #: Where the per-tenant Alembic files live.  Normally found next to
+    #: the working directory or the source tree; set this when the
+    #: deployment puts them somewhere else.
+    migrations_dir: str | None = None
     log_level: str = "INFO"
     log_json: bool = False
 
@@ -33,6 +38,11 @@ class Settings(BaseSettings):
     tenant_schema_prefix: str = "tenant_"
     db_echo: bool = False
     db_pool_size: int = 5
+
+    #: Celery's default pool forks; Windows has no fork(), so a worker
+    #: there needs a threaded or single-process pool.  Overridable so a
+    #: deployment can pick "gevent" or "threads" for its own reasons.
+    celery_pool: str = "solo" if sys.platform == "win32" else "prefork"
 
     # --- Workers (spec §13: Celery/cron) ------------------------------------
     broker_url: str = "redis://localhost:6379/0"
