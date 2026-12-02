@@ -1,3 +1,35 @@
+# A local development stack: it builds from source, uses throwaway
+# credentials and publishes ports. Not a production deployment.
+#
+# Two things behave differently here than in the application's own defaults,
+# on purpose - see `aegis-env` below.
+
+x-aegis-env: &aegis_env
+  # Inside the network the servers are reachable by service name, not
+  # localhost. These are listed under `environment:`, which takes precedence
+  # over `env_file:`, so a .env written for a host-side run cannot override
+  # them with localhost and break the containers.
+  AEGIS_DATABASE_DSN: postgresql+psycopg://aegis:aegis@postgres:5432/aegis
+  AEGIS_BROKER_URL: redis://redis:6379/0
+  AEGIS_RESULT_BACKEND: redis://redis:6379/1
+  AEGIS_LOG_JSON: "true"
+  # Off by default in this stack, and only here. The first would call a
+  # model and bill an account; the second sends real network probes to
+  # whatever hostnames the inventory names. Set either to true in .env when
+  # you mean to.
+  AEGIS_LLM_ENABLED: ${AEGIS_LLM_ENABLED:-false}
+  AEGIS_VERIFICATION_ENABLED: ${AEGIS_VERIFICATION_ENABLED:-false}
+
+x-aegis-service: &aegis_service
+  build: .
+  environment: *aegis_env
+  # Everything else from .env reaches the container, so adding a setting
+  # does not mean editing this file. Optional: the file is not in version
+  # control and a fresh clone has none.
+  env_file:
+    - path: .env
+      required: false
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -23,48 +55,61 @@ services:
       retries: 10
 
   migrate:
-    build: .
+    <<: *aegis_service
     # Global schemas only; per-tenant schemas are migrated by
     # `aegis tenant upgrade`, which runs per tenant.
     entrypoint: ["alembic", "upgrade", "head"]
-    environment: &aegis_env
-      AEGIS_DATABASE_DSN: postgresql+psycopg://aegis:aegis@postgres:5432/aegis
-      AEGIS_BROKER_URL: redis://redis:6379/0
-      AEGIS_RESULT_BACKEND: redis://redis:6379/1
-      AEGIS_LOG_JSON: "true"
     depends_on:
       postgres: {condition: service_healthy}
 
   worker:
-    build: .
+    <<: *aegis_service
     entrypoint: ["celery", "-A", "aegis.tasks", "worker", "-Q", "intel", "-l", "info"]
-    environment: *aegis_env
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
 
   beat:
-    build: .
+    <<: *aegis_service
     entrypoint: ["celery", "-A", "aegis.tasks", "beat", "-l", "info"]
-    environment: *aegis_env
     depends_on:
       worker: {condition: service_started}
 
   api:
-    build: .
+    <<: *aegis_service
     entrypoint: ["aegis", "serve", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *aegis_env
-      # The API refuses to start without an issuer (spec §11), and says
-      # so clearly. Passed through empty rather than required here: a
-      # `${VAR:?}` is interpolated when the file is *parsed*, so it would
-      # break `docker compose up postgres` for someone who only wants the
-      # database.
+      # The API refuses to start without an issuer (spec §11) and says so
+      # clearly. Passed through empty rather than required with `${VAR:?}`,
+      # which is interpolated when the file is *parsed* and would break
+      # `docker compose up postgres` for someone who only wants the database.
       AEGIS_OIDC_ISSUER: ${AEGIS_OIDC_ISSUER:-}
       AEGIS_OIDC_AUDIENCE: ${AEGIS_OIDC_AUDIENCE:-aegis-api}
     ports: ["8000:8000"]
     depends_on:
       migrate: {condition: service_completed_successfully}
+
+  # Run one-off commands:  docker compose run --rm cli tenant create acme --name "Acme"
+  # It keeps the image's own ENTRYPOINT ("aegis"), so what you type after
+  # the service name is the subcommand. The other services override the
+  # entrypoint, which is why `run` against them appends rather than replaces.
+  # Behind a profile so `docker compose up` does not start it.
+  cli:
+    <<: *aegis_service
+    profiles: ["cli"]
+    # On migrate, not on postgres: a CLI command against an unmigrated
+    # database fails confusingly. `alembic upgrade head` is idempotent, so
+    # this costs nothing once it has run, and makes a single
+    # `docker compose run` work from a cold start.
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    # `aegis inventory import` takes a path, and a path on your machine
+    # means nothing inside a container. The project directory is mounted at
+    # /data so host files are reachable:
+    #   docker compose run --rm cli inventory import acme /data/inventory.csv
+    # Read-only: the only path the CLI takes is one it reads.
+    volumes: ["./:/data:ro"]
 
 volumes:
   pgdata:

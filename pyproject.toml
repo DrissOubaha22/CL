@@ -51,6 +51,11 @@ filterwarnings = ["error::DeprecationWarning:aegis.*"]
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+# Alembic generates these, exceeding the line length and ordering imports
+# its own way. CI lints `src tests` for that reason; excluding them here
+# keeps a bare `ruff check .` agreeing with CI rather than reporting
+# findings in generated files.
+extend-exclude = ["migrations", "migrations_tenant"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
