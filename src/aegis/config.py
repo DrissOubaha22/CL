@@ -132,9 +132,13 @@ class Settings(BaseSettings):
     #: The LLM handles unstructured text and drafting only, and never
     #: receives client-identifying data (spec §1, §8.1).
     llm_enabled: bool = True
-    #: "anthropic" for the hosted API, "self_hosted" for a model served
-    #: behind an Anthropic-compatible endpoint (spec §8.3).
+    #: Where the model runs: "anthropic" (the hosted API), "self_hosted" (a
+    #: model you serve, at llm_base_url) or "third_party" (another hosted
+    #: API at llm_base_url, e.g. OpenAI, Gemini, Groq) (spec §8.3).
     llm_provider: str = "anthropic"
+    #: The wire format llm_base_url speaks: "anthropic" (Messages API) or
+    #: "openai" (Chat Completions, which most other providers accept).
+    llm_api_format: str = "anthropic"
     llm_model: str = "claude-opus-5-5"
     llm_api_key: SecretStr | None = None
     #: Base URL for a self-hosted or proxied endpoint.

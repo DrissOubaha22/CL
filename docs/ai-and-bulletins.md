@@ -134,14 +134,18 @@ because an analyst picking up the queue should see the whole picture.
 
 ## 7. Model configuration (§8.3)
 
-`llm_provider` is `anthropic` or `self_hosted`; the latter points
-`llm_base_url` at an Anthropic-compatible endpoint, which is the second
-deployment §8.3 allows. Default model `claude-opus-5-5`.
+`llm_provider` is `anthropic`, `self_hosted` (the second deployment §8.3
+allows) or `third_party`; the last two point `llm_base_url` at the
+endpoint. `llm_api_format` is `anthropic` (Messages API) or `openai` (Chat
+Completions, which most other providers and local servers speak). Default
+model `claude-opus-5-5`. Provider set-up, fallbacks and a cost comparison
+are in [llm-providers.md](llm-providers.md).
 
 `llm_require_zero_retention` (on by default) refuses to run against the
 hosted API without an explicit `llm_api_key`: a missing key means the SDK
 resolves ambient credentials, which may belong to a retaining account, and
-§8.3 wants that choice made deliberately.
+§8.3 wants that choice made deliberately. A `third_party` provider is
+refused outright while it is on, since its retention cannot be checked.
 
 ## 8. Not built in this phase
 

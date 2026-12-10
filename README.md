@@ -317,7 +317,10 @@ aegis audit tail --denials-only
 
 Drafting uses `claude-opus-5-5` by default. Set `AEGIS_LLM_ENABLED=false` to
 run without a model — bulletins are then drafted deterministically from the
-same facts and say so in `drafted_by`.
+same facts and say so in `drafted_by`. Other providers (OpenAI, Gemini,
+Groq, OpenRouter, DeepSeek, Mistral, a local Ollama) work through the OpenAI
+Chat Completions format: see [docs/llm-providers.md](docs/llm-providers.md)
+for set-up and a cost comparison.
 
 `case assess` sends real traffic: one TCP connect, one TLS handshake and one
 HTTP request per match, to the single host and port that match names. Set

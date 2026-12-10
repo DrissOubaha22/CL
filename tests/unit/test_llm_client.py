@@ -216,3 +216,59 @@ class TestErrorMapping:
 
         with pytest.raises(LlmError, match="400"):
             client.draft(system="s", payload=_payload(), instructions="i")
+
+
+class TestCompatibleEndpointFallback:
+    """Anthropic-compatible servers (Ollama, llama.cpp, LiteLLM) may reject
+    structured outputs or output_config; a custom base URL falls back."""
+
+    @staticmethod
+    def _bad_request() -> anthropic.BadRequestError:
+        return anthropic.BadRequestError(
+            "unsupported",
+            response=httpx.Response(400, request=httpx.Request("POST", "https://x")),
+            body=None,
+        )
+
+    def _sdk_rejecting_first(self, reply: Any) -> Any:
+        """Rejects the first request with a 400, then answers ``reply``."""
+        messages = FakeMessages(reply)
+        original = messages.create
+        bad_request = self._bad_request()
+
+        def create(**kwargs: Any) -> Any:
+            if not messages.calls:
+                messages.calls.append(kwargs)
+                raise bad_request
+            return original(**kwargs)
+
+        messages.create = create  # type: ignore[method-assign]
+        return SimpleNamespace(messages=messages)
+
+    def test_extract_retries_with_the_schema_in_the_prompt(self) -> None:
+        sdk = self._sdk_rejecting_first(_text_response('```json\n{"verdict": "x"}\n```'))
+        client = AnthropicLlmClient(
+            settings=_settings(llm_base_url="http://ollama.test:11434"), client=sdk
+        )
+
+        result = client.extract(system="s", payload=_payload(), schema=Reply, instructions="i")
+
+        assert result == Reply(verdict="x")
+        retry = sdk.messages.calls[1]
+        assert "output_config" not in retry
+        assert "output_format" not in retry
+        assert "JSON Schema" in retry["messages"][0]["content"]
+
+    def test_draft_retries_without_output_config(self) -> None:
+        sdk = self._sdk_rejecting_first(_text_response("drafted"))
+        client = AnthropicLlmClient(
+            settings=_settings(llm_base_url="http://ollama.test:11434"), client=sdk
+        )
+        assert client.draft(system="s", payload=_payload(), instructions="i") == "drafted"
+        assert "output_config" not in sdk.messages.calls[1]
+
+    def test_the_hosted_api_does_not_fall_back(self) -> None:
+        """Without a custom base URL a 400 is a real error."""
+        client = AnthropicLlmClient(settings=_settings(), client=_sdk(self._bad_request()))
+        with pytest.raises(LlmError, match="400"):
+            client.draft(system="s", payload=_payload(), instructions="i")

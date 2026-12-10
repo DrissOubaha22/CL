@@ -13,17 +13,23 @@ Three guardrails, all enforced here rather than left to each caller:
   deployment asserts which it is; running against a retaining endpoint when
   the configuration requires zero retention is refused at construction.
 
+Two wire formats are spoken: the Anthropic Messages API (the hosted API, or
+any Anthropic-compatible server) and the OpenAI Chat Completions format,
+which most other providers and local servers accept (see
+:mod:`aegis.ai.openai_compat`).
+
 :class:`LlmClient` is a protocol so tests - and a self-hosted deployment -
 substitute their own.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from aegis.ai.privacy import PrivacyGuard, PublicPayload
 from aegis.config import Settings, get_settings
@@ -31,13 +37,23 @@ from aegis.config import Settings, get_settings
 log = structlog.get_logger(__name__)
 
 __all__ = [
+    "API_FORMATS",
+    "PROVIDERS",
     "AnthropicLlmClient",
     "LlmClient",
     "LlmError",
     "LlmRefusal",
     "LlmUnavailable",
     "build_client",
+    "parse_json_reply",
+    "schema_instructions",
 ]
+
+#: Where the model runs.  ``third_party`` is any hosted API other than
+#: Anthropic's (OpenAI, Gemini, Groq, OpenRouter, DeepSeek, Mistral, ...).
+PROVIDERS = ("anthropic", "self_hosted", "third_party")
+#: The request format the endpoint speaks.
+API_FORMATS = ("anthropic", "openai")
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -99,11 +115,44 @@ def wrap_untrusted(text: str, *, max_chars: int) -> str:
     return f"{UNTRUSTED_OPEN}\n{body}\n{UNTRUSTED_CLOSE}"
 
 
+def schema_instructions(schema: type[BaseModel]) -> str:
+    """Ask for JSON in the prompt, for endpoints without structured outputs."""
+    return (
+        "Reply with one JSON object and nothing else: no prose, no code fence. "
+        "It must validate against this JSON Schema:\n"
+        f"{json.dumps(schema.model_json_schema(), separators=(',', ':'))}"
+    )
+
+
+def parse_json_reply(text: str, schema: type[T]) -> T:
+    """Validate a model's JSON reply against ``schema``.
+
+    Models asked for JSON in the prompt sometimes wrap it in a code fence or
+    a sentence, so the outermost ``{...}`` is taken.  Validation is the same
+    either way: a reply that does not fit the schema is an error, never a
+    partially filled object.
+    """
+    body = text.strip()
+    start, end = body.find("{"), body.rfind("}")
+    if start == -1 or end < start:
+        raise LlmError("the model's reply contained no JSON object")
+    try:
+        return schema.model_validate_json(body[start : end + 1])
+    except ValidationError as exc:
+        raise LlmError(
+            f"the model's reply did not match the {schema.__name__} schema: "
+            f"{exc.error_count()} error(s)"
+        ) from exc
+
+
 class AnthropicLlmClient:
     """Model access through the Anthropic SDK.
 
     The same class serves a self-hosted or proxied deployment: point
-    ``llm_base_url`` at an Anthropic-compatible endpoint (spec §8.3).
+    ``llm_base_url`` at an Anthropic-compatible endpoint (spec §8.3).  Such
+    servers (Ollama, llama.cpp, LiteLLM, ...) do not all accept structured
+    outputs or ``output_config``; when one rejects a request with a 400 the
+    call is retried without them, asking for JSON in the prompt instead.
     """
 
     def __init__(
@@ -164,36 +213,69 @@ class AnthropicLlmClient:
                 output_config={"effort": self.settings.llm_effort},
                 messages=[{"role": "user", "content": content}],
                 output_format=schema,
-            )
+            ),
+            fallback=lambda: self._client.messages.create(
+                model=self.settings.llm_model,
+                max_tokens=self.settings.llm_max_tokens,
+                system=system,
+                messages=[
+                    {"role": "user", "content": f"{content}\n\n{schema_instructions(schema)}"}
+                ],
+            ),
         )
         parsed = getattr(response, "parsed_output", None)
-        if parsed is None:
+        if parsed is not None:
+            return parsed  # type: ignore[no-any-return]
+        text = _text_of(response)
+        if not text:
             raise LlmError("the model returned no structured output")
-        return parsed  # type: ignore[no-any-return]
+        return parse_json_reply(text, schema)
 
     def draft(self, *, system: str, payload: PublicPayload, instructions: str) -> str:
         """Draft advisory prose from the public intel record (spec §8.1)."""
         self.guard.check(payload, system, instructions)
 
+        messages = [{"role": "user", "content": f"{instructions}\n\n{payload.text}"}]
         response = self._call(
             lambda: self._client.messages.create(
                 model=self.settings.llm_model,
                 max_tokens=self.settings.llm_max_tokens,
                 system=system,
                 output_config={"effort": self.settings.llm_effort},
-                messages=[{"role": "user", "content": f"{instructions}\n\n{payload.text}"}],
-            )
+                messages=messages,
+            ),
+            fallback=lambda: self._client.messages.create(
+                model=self.settings.llm_model,
+                max_tokens=self.settings.llm_max_tokens,
+                system=system,
+                messages=messages,
+            ),
         )
-        return "".join(block.text for block in response.content if block.type == "text").strip()
+        return _text_of(response)
 
     # -- internals ---------------------------------------------------------
 
-    def _call(self, make_request: Any) -> Any:
-        """Issue the request, mapping SDK failures onto our own errors."""
+    def _call(self, make_request: Any, *, fallback: Any | None = None) -> Any:
+        """Issue the request, mapping SDK failures onto our own errors.
+
+        ``fallback`` is the same request without the features an
+        Anthropic-compatible server may not implement.  It is only tried
+        against a custom ``llm_base_url``: the hosted API supports them, so
+        a 400 there is a real error and is reported as one.
+        """
         import anthropic
 
         try:
             response = make_request()
+        except anthropic.BadRequestError as exc:
+            if fallback is None or not self.settings.llm_base_url:
+                raise LlmError(f"model provider returned {exc.status_code}") from exc
+            log.warning(
+                "ai.fallback",
+                model=self.settings.llm_model,
+                reason="endpoint rejected structured output or output_config",
+            )
+            return self._call(fallback)
         except anthropic.RateLimitError as exc:
             raise LlmError(f"rate limited by the model provider: {exc}") from exc
         except anthropic.APIConnectionError as exc:
@@ -220,6 +302,12 @@ class AnthropicLlmClient:
         return response
 
 
+def _text_of(response: Any) -> str:
+    return "".join(
+        block.text for block in getattr(response, "content", []) if block.type == "text"
+    ).strip()
+
+
 def build_client(
     *,
     settings: Settings | None = None,
@@ -236,8 +324,36 @@ def build_client(
     if not config.llm_enabled:
         raise LlmUnavailable("the LLM is disabled in this deployment")
 
-    if config.llm_provider == "self_hosted" and not config.llm_base_url:
-        raise LlmUnavailable("llm_provider is self_hosted but llm_base_url is unset")
+    provider, api_format = config.llm_provider, config.llm_api_format
+    if provider not in PROVIDERS:
+        raise LlmUnavailable(
+            f"unknown llm_provider {provider!r}; expected one of {', '.join(PROVIDERS)}"
+        )
+    if api_format not in API_FORMATS:
+        raise LlmUnavailable(
+            f"unknown llm_api_format {api_format!r}; expected one of {', '.join(API_FORMATS)}"
+        )
+
+    if provider in ("self_hosted", "third_party") and not config.llm_base_url:
+        raise LlmUnavailable(f"llm_provider is {provider} but llm_base_url is unset")
+
+    if provider == "anthropic" and api_format != "anthropic":
+        raise LlmUnavailable(
+            "llm_provider anthropic speaks the anthropic format; for another "
+            "provider's OpenAI-compatible API set llm_provider=third_party"
+        )
+
+    if config.llm_require_zero_retention and provider == "third_party":
+        # Aegis cannot see another provider's retention terms, and several
+        # free tiers keep prompts to train on.  Payloads are public-only
+        # (spec §8.1), but §8.3 still wants retention to be a decision the
+        # operator takes, not one made by default.
+        raise LlmUnavailable(
+            "zero retention is required, and a third-party provider's "
+            "retention cannot be checked; read the provider's data terms and "
+            "set llm_require_zero_retention=false to accept them, or use "
+            "llm_provider=self_hosted"
+        )
 
     if (
         config.llm_require_zero_retention
@@ -254,4 +370,8 @@ def build_client(
             "at a self-hosted model"
         )
 
+    if api_format == "openai":
+        from aegis.ai.openai_compat import OpenAiCompatibleLlmClient
+
+        return OpenAiCompatibleLlmClient(settings=config, guard=guard)
     return AnthropicLlmClient(settings=config, guard=guard)
