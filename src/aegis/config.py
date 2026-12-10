@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     secret_backend: str = "env"
     secret_file_dir: str | None = None
     secret_env_prefix: str = "AEGIS_SECRET_"
-    #: Secrets older than this are reported stale by `aegis secret status`.
+    #: Secrets older than this are reported stale by SecretStore.describe().
     secret_max_age_days: int = 90
 
     # --- Delivery (spec §12) --------------------------------------------------

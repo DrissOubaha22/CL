@@ -223,7 +223,7 @@ Turn each on in `.env` when you mean to:
 
 ```
 AEGIS_LLM_ENABLED=true
-ANTHROPIC_API_KEY=sk-ant-...
+AEGIS_LLM_API_KEY=sk-ant-...
 ```
 
 A running container keeps the environment it started with, so recreate the

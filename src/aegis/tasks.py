@@ -1,8 +1,7 @@
 """Celery application and scheduled intel jobs (spec §10, §13).
 
-Collection (step 2) and refresh (step 10) run on a schedule across all
-tenants; the per-tenant steps arrive in later phases and will be separate
-tasks on their own queues.
+Collection (step 2) and refresh (step 10) run on a schedule; matching,
+assessment, bulletins and delivery fan out to one task per active tenant.
 """
 
 from __future__ import annotations
@@ -64,9 +63,9 @@ celery_app.conf.update(
             "schedule": crontab(minute="41", hour="3"),
             "args": (FeedSource.FIRST_EPSS.value,),
         },
-        # Re-match every tenant daily, to catch inventory that changed
-        # without new intel.  Intel-driven re-matching is event-based: a feed
-        # run that changed CVEs chains straight into match_tenants.
+        # Re-match every tenant daily.  This is currently the only re-match
+        # on the schedule: match_tenants accepts cve_ids for a targeted
+        # re-match (spec §10 step 6), but no feed run chains into it yet.
         "match-all-daily": {
             "task": "aegis.match.match_tenants",
             "schedule": crontab(minute="7", hour="5"),

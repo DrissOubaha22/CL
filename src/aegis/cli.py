@@ -59,7 +59,7 @@ from aegis.scoring.runner import assess_all_tenants, assess_tenant
 log = structlog.get_logger(__name__)
 
 app = typer.Typer(
-    help="Aegis intel core - deterministic feed ETL over the shared intel store.",
+    help="Aegis - vulnerability threat intelligence: intel, matching, scoring, bulletins.",
     no_args_is_help=True,
     add_completion=False,
 )
